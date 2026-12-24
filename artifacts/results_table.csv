@@ -1,0 +1,7 @@
+split,model,pr_auc,roc_auc,total_events,events_caught,event_recall,median_lead_hours,false_alarms_per_day
+Time-Ordered (M-01..M-06),Usage-Age Baseline,0.1976,0.8811,5,5,1.0,24.0,1.944
+Machine-Held-Out (M-07),Usage-Age Baseline,0.235,0.9421,2,2,1.0,24.0,0.308
+Time-Ordered (M-01..M-06),Calibrated GBT Classifier,0.7787,0.9881,5,5,1.0,24.0,0.444
+Machine-Held-Out (M-07),Calibrated GBT Classifier,0.843,0.9938,2,2,1.0,23.0,0.025
+Time-Ordered (M-01..M-06),Discrete-Time Hazard Model,0.7394,0.9882,5,5,1.0,24.0,0.778
+Machine-Held-Out (M-07),Discrete-Time Hazard Model,0.9171,0.9975,2,2,1.0,24.0,0.067

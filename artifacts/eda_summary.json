@@ -1,0 +1,8 @@
+{
+  "raw_rows": 9946,
+  "pre_fault_rows": 9886,
+  "post_fault_excluded": 60,
+  "at_risk_rate": 0.0486,
+  "temp_missing_rate": 0.0389,
+  "vib_missing_rate": 0.0462
+}

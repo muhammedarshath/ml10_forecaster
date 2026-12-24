@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>ML-10 Workshop Machine Failure Forecaster Dashboard</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 28px; background: #f8fafc; color: #0f172a; }
+    .banner { background: #fff7ed; border-left: 5px solid #ea580c; padding: 12px 16px; margin-bottom: 20px; border-radius: 4px; }
+    h1, h2 { color: #1e293b; }
+    .tbl { border-collapse: collapse; width: 100%; background: #fff; margin-bottom: 24px; font-size: 14px; }
+    .tbl th, .tbl td { border: 1px solid #cbd5e1; padding: 8px 10px; text-align: left; vertical-align: top; }
+    .tbl th { background: #1e293b; color: #fff; }
+    .badge { background: #e2e8f0; padding: 2px 6px; border-radius: 4px; font-size: 12px; font-weight: 600; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .card { background: #fff; padding: 14px; border: 1px solid #e2e8f0; border-radius: 6px; }
+    img { max-width: 100%; height: auto; }
+  </style>
+</head>
+<body>
+  <h1>ML-10: Workshop Machine Failure Forecaster</h1>
+  <div class="banner">
+    <strong>Safety &amp; Scope Notice (NFR-02):</strong>
+    This system recommends <em>human inspection only</em>. It does <strong>not</strong> guarantee prevention of physical failures
+    and does <strong>not</strong> authorize automatic machine shutdown. Human override and audit logging are enabled via CLI.
+  </div>
+
+  <h2>Actionable Inspection Alerts (Top 25)</h2>
+  <table class="tbl">
+    <thead>
+      <tr>
+        <th>Machine</th><th>Timestamp</th><th>Risk Score</th><th>Est. Lead Time</th>
+        <th>Confidence</th><th>Applicability Status</th><th>Key Contributing Factors</th>
+      </tr>
+    </thead>
+    <tbody>
+      
+    </tbody>
+  </table>
+
+  <h2>Model Evaluation (Time-Ordered &amp; Machine-Held-Out)</h2>
+  <table border="1" class="dataframe tbl">
+  <thead>
+    <tr style="text-align: right;">
+      <th>split</th>
+      <th>model</th>
+      <th>pr_auc</th>
+      <th>roc_auc</th>
+      <th>total_events</th>
+      <th>events_caught</th>
+      <th>event_recall</th>
+      <th>median_lead_hours</th>
+      <th>false_alarms_per_day</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Time-Ordered (M-01..M-06)</td>
+      <td>Usage-Age Baseline</td>
+      <td>0.1976</td>
+      <td>0.8811</td>
+      <td>5</td>
+      <td>5</td>
+      <td>1.0</td>
+      <td>24.0</td>
+      <td>1.944</td>
+    </tr>
+    <tr>
+      <td>Machine-Held-Out (M-07)</td>
+      <td>Usage-Age Baseline</td>
+      <td>0.2350</td>
+      <td>0.9421</td>
+      <td>2</td>
+      <td>2</td>
+      <td>1.0</td>
+      <td>24.0</td>
+      <td>0.308</td>
+    </tr>
+    <tr>
+      <td>Time-Ordered (M-01..M-06)</td>
+      <td>Calibrated GBT Classifier</td>
+      <td>0.7787</td>
+      <td>0.9881</td>
+      <td>5</td>
+      <td>5</td>
+      <td>1.0</td>
+      <td>24.0</td>
+      <td>0.444</td>
+    </tr>
+    <tr>
+      <td>Machine-Held-Out (M-07)</td>
+      <td>Calibrated GBT Classifier</td>
+      <td>0.8430</td>
+      <td>0.9938</td>
+      <td>2</td>
+      <td>2</td>
+      <td>1.0</td>
+      <td>23.0</td>
+      <td>0.025</td>
+    </tr>
+    <tr>
+      <td>Time-Ordered (M-01..M-06)</td>
+      <td>Discrete-Time Hazard Model</td>
+      <td>0.7394</td>
+      <td>0.9882</td>
+      <td>5</td>
+      <td>5</td>
+      <td>1.0</td>
+      <td>24.0</td>
+      <td>0.778</td>
+    </tr>
+    <tr>
+      <td>Machine-Held-Out (M-07)</td>
+      <td>Discrete-Time Hazard Model</td>
+      <td>0.9171</td>
+      <td>0.9975</td>
+      <td>2</td>
+      <td>2</td>
+      <td>1.0</td>
+      <td>24.0</td>
+      <td>0.067</td>
+    </tr>
+  </tbody>
+</table>
+
+  <h2>Technician Capacity Trade-Off (FR-04 / AT-03)</h2>
+  <table border="1" class="dataframe tbl">
+  <thead>
+    <tr style="text-align: right;">
+      <th>daily_budget_hours</th>
+      <th>total_inspections</th>
+      <th>total_fault_events</th>
+      <th>events_caught</th>
+      <th>events_missed</th>
+      <th>unnecessary_inspections</th>
+      <th>total_cost_usd</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>2.0</td>
+      <td>40</td>
+      <td>7</td>
+      <td>7</td>
+      <td>0</td>
+      <td>24</td>
+      <td>4800.0</td>
+    </tr>
+    <tr>
+      <td>4.0</td>
+      <td>44</td>
+      <td>7</td>
+      <td>7</td>
+      <td>0</td>
+      <td>26</td>
+      <td>5280.0</td>
+    </tr>
+    <tr>
+      <td>6.0</td>
+      <td>44</td>
+      <td>7</td>
+      <td>7</td>
+      <td>0</td>
+      <td>26</td>
+      <td>5280.0</td>
+    </tr>
+    <tr>
+      <td>8.0</td>
+      <td>44</td>
+      <td>7</td>
+      <td>7</td>
+      <td>0</td>
+      <td>26</td>
+      <td>5280.0</td>
+    </tr>
+  </tbody>
+</table>
+
+  <h2>Visual Evidence</h2>
+  <div class="grid">
+    <div class="card"><img src="eda_distributions.png" alt="EDA Distributions" /></div>
+    <div class="card"><img src="maintenance_reset_trace.png" alt="Maintenance Reset Trace" /></div>
+    <div class="card"><img src="model_comparison.png" alt="Model Comparison" /></div>
+    <div class="card"><img src="schedule_tradeoff.png" alt="Schedule Tradeoff" /></div>
+  </div>
+</body>
+</html>

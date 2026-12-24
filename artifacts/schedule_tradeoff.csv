@@ -1,0 +1,5 @@
+daily_budget_hours,total_inspections,total_fault_events,events_caught,events_missed,unnecessary_inspections,total_cost_usd
+2.0,40,7,7,0,24,4800.0
+4.0,44,7,7,0,26,5280.0
+6.0,44,7,7,0,26,5280.0
+8.0,44,7,7,0,26,5280.0
