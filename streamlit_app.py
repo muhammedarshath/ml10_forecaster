@@ -1,37 +1,74 @@
 ﻿"""
-ML-10: Workshop Machine Failure Forecaster — Industrial IoT Command Center
+ML-10: Workshop Machine Failure Forecaster — Industrial IoT Command Center (v1.1.0)
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Dict, List, Tuple
 import json
-import numpy as np
-import pandas as pd
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
 from sklearn.calibration import calibration_curve
 from sklearn.metrics import (
+    auc,
+    average_precision_score,
+    brier_score_loss,
     confusion_matrix,
     precision_recall_curve,
     roc_curve,
-    auc,
-    average_precision_score,
 )
 import streamlit as st
 
 from src.data_generator import SimulatorConfig, simulate_workshop_fleet
-from src.features import prepare_features_and_targets, get_feature_matrix, FEATURE_COLUMNS
+from src.evaluate import evaluate_predictions
+from src.features import FEATURE_COLUMNS, get_feature_matrix, prepare_features_and_targets
 from src.models import (
-    UsageAgeBaseline,
     CalibratedGBTModel,
     DiscreteHazardModel,
+    UsageAgeBaseline,
     build_actionable_alerts,
 )
 from src.scheduler import simulate_inspection_schedule
-from src.evaluate import evaluate_predictions
+
+APP_VERSION = "1.1.0"
+TRAIN_MACHINES = ["M-01", "M-02", "M-03", "M-04", "M-05", "M-06"]
+HOLDOUT_MACHINE = "M-07"
+NEW_MACHINE = "M-08"
+
+RISK_CRITICAL = 0.65
+RISK_WATCH = 0.35
+
+MODEL_NAMES = [
+    "Calibrated GBT Classifier",
+    "Discrete-Time Hazard Model",
+    "Usage-Age Baseline",
+]
+
+REQUIRED_SCHEMA = {
+    "machine_id", "timestamp", "operating_hours", "temperature",
+    "vibration", "load", "maintenance_event", "fault_date", "censoring_flag",
+}
+
+SCENARIO_PRESETS: Dict[str, Dict[str, float]] = {
+    "Balanced (Default)": {"horizon": 24, "budget": 4.0, "dur": 2.0, "thr": 0.45, "mc": 1000, "ic": 120},
+    "Safety-First (High Recall)": {"horizon": 36, "budget": 6.0, "dur": 2.0, "thr": 0.30, "mc": 1500, "ic": 120},
+    "Tight Technician Budget": {"horizon": 24, "budget": 2.0, "dur": 2.0, "thr": 0.50, "mc": 1000, "ic": 150},
+    "Low False-Alarm Mode": {"horizon": 18, "budget": 4.0, "dur": 2.0, "thr": 0.65, "mc": 800, "ic": 200},
+}
+
+SIMULATOR_PRESETS: Dict[str, Tuple[float, float, float, float, bool]] = {
+    "Custom": (180.0, 2.45, 56.0, 0.70, False),
+    "Healthy Post-PM": (25.0, 1.72, 49.5, 0.55, False),
+    "Rising Wear": (195.0, 2.55, 57.5, 0.72, False),
+    "Imminent Fault": (275.0, 3.65, 66.0, 0.88, False),
+    "Sensor Gap Dropout": (210.0, 2.60, 58.0, 0.75, True),
+}
 
 st.set_page_config(
     page_title="ML-10 | Industrial Failure Forecaster",
@@ -47,32 +84,24 @@ st.markdown(
         background: radial-gradient(circle at 85% 10%, #172554 0%, #0b1120 42%, #060a13 100%);
         color: #f1f5f9;
       }
-      header[data-testid="stHeader"] {
-        background: transparent !important;
-      }
-      .block-container {
-        padding-top: 1.6rem !important;
-        padding-bottom: 2rem !important;
-      }
+      header[data-testid="stHeader"] { background: transparent !important; }
+      .block-container { padding-top: 1.5rem !important; padding-bottom: 2rem !important; }
       section[data-testid="stSidebar"] {
         background: linear-gradient(180deg, #0b1224 0%, #0f172a 55%, #090e1a 100%);
-        border-right: 1px solid rgba(56, 189, 248, 0.20);
+        border-right: 1px solid rgba(56, 189, 248, 0.22);
       }
       .sb-brand {
-        background: linear-gradient(135deg, rgba(14,116,144,0.32) 0%, rgba(30,41,59,0.85) 100%);
-        border: 1px solid rgba(56,189,248,0.35);
-        border-radius: 12px;
-        padding: 12px 14px;
-        margin-bottom: 12px;
+        background: linear-gradient(135deg, rgba(14,116,144,0.34) 0%, rgba(30,41,59,0.88) 100%);
+        border: 1px solid rgba(56,189,248,0.38); border-radius: 12px;
+        padding: 12px 14px; margin-bottom: 12px;
       }
       .sb-brand-title { font-size: 16px; font-weight: 800; color: #f8fafc; letter-spacing: 0.3px; }
       .sb-brand-sub { font-size: 11px; color: #7dd3fc; margin-top: 2px; font-weight: 600; }
       .sb-pulse {
         display: flex; justify-content: space-between;
-        background: rgba(15,23,42,0.85);
+        background: rgba(15,23,42,0.88);
         border: 1px solid rgba(148,163,184,0.18);
-        border-radius: 10px; padding: 8px 10px;
-        margin: 6px 0 10px 0; font-size: 11.5px;
+        border-radius: 10px; padding: 8px 10px; margin: 6px 0 10px 0; font-size: 11.5px;
       }
       .sb-pulse-item { text-align: center; flex: 1; }
       .sb-pulse-num { font-size: 15px; font-weight: 800; display: block; }
@@ -86,33 +115,27 @@ st.markdown(
       }
       .hero-box {
         background: linear-gradient(125deg, rgba(15,23,42,0.96) 0%, rgba(30,41,59,0.92) 52%, rgba(14,116,144,0.40) 100%);
-        border: 1px solid rgba(56,189,248,0.32);
-        border-radius: 16px; padding: 22px 28px; margin-bottom: 12px;
-        box-shadow: 0 14px 36px rgba(0,0,0,0.42);
+        border: 1px solid rgba(56,189,248,0.34); border-radius: 16px;
+        padding: 20px 26px; margin-bottom: 12px; box-shadow: 0 14px 36px rgba(0,0,0,0.42);
       }
       .hero-pill {
         display: inline-block; background: rgba(56,189,248,0.16); color: #7dd3fc;
         border: 1px solid rgba(56,189,248,0.45); border-radius: 999px;
-        padding: 3px 12px; font-size: 11px; font-weight: 700;
-        letter-spacing: 0.6px; margin-bottom: 8px;
+        padding: 3px 12px; font-size: 11px; font-weight: 700; letter-spacing: 0.6px; margin-bottom: 8px;
       }
-      .hero-title { font-size: 32px; font-weight: 800; color: #f8fafc; margin: 0 0 6px 0; line-height: 1.15; }
+      .hero-title { font-size: 31px; font-weight: 800; color: #f8fafc; margin: 0 0 6px 0; line-height: 1.15; }
       .hero-sub { color: #cbd5e1; font-size: 14px; margin: 0; max-width: 920px; }
       .status-strip {
-        display: flex; flex-wrap: wrap; gap: 10px;
-        background: rgba(15,23,42,0.82);
-        border: 1px solid rgba(148,163,184,0.20);
-        border-radius: 10px; padding: 9px 14px; margin-bottom: 12px;
-        font-size: 12px; color: #cbd5e1;
+        display: flex; flex-wrap: wrap; gap: 8px;
+        background: rgba(15,23,42,0.82); border: 1px solid rgba(148,163,184,0.20);
+        border-radius: 10px; padding: 8px 14px; margin-bottom: 12px; font-size: 12px; color: #cbd5e1;
       }
       .status-chip {
-        background: rgba(30,41,59,0.85);
-        border: 1px solid rgba(148,163,184,0.22);
+        background: rgba(30,41,59,0.88); border: 1px solid rgba(148,163,184,0.22);
         border-radius: 999px; padding: 2px 10px; font-weight: 600; color: #e2e8f0;
       }
       .safety-strip {
-        background: rgba(245,158,11,0.10);
-        border: 1px solid rgba(245,158,11,0.32);
+        background: rgba(245,158,11,0.10); border: 1px solid rgba(245,158,11,0.32);
         border-left: 4px solid #f59e0b; border-radius: 8px;
         padding: 9px 15px; color: #fde68a; font-size: 13px; margin-bottom: 16px;
       }
@@ -148,7 +171,7 @@ st.markdown(
       .risk-fill { height: 100%; border-radius: 999px; }
       button[data-baseweb="tab"] {
         background: rgba(15,23,42,0.65); border: 1px solid rgba(148,163,184,0.18);
-        border-radius: 8px 8px 0 0; padding: 8px 14px; font-weight: 600; font-size: 13px; color: #cbd5e1;
+        border-radius: 8px 8px 0 0; padding: 8px 13px; font-weight: 600; font-size: 13px; color: #cbd5e1;
       }
       button[data-baseweb="tab"][aria-selected="true"] {
         background: rgba(14,116,144,0.32); border-bottom: 2px solid #38bdf8; color: #f8fafc;
@@ -171,15 +194,21 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-if "audit_log" not in st.session_state:
-    st.session_state.audit_log = []
 
-SCENARIO_PRESETS = {
-    "Balanced (Default)": {"horizon": 24, "budget": 4.0, "dur": 2.0, "thr": 0.45, "mc": 1000, "ic": 120},
-    "Safety-First (High Recall)": {"horizon": 36, "budget": 6.0, "dur": 2.0, "thr": 0.30, "mc": 1500, "ic": 120},
-    "Tight Technician Budget": {"horizon": 24, "budget": 2.0, "dur": 2.0, "thr": 0.50, "mc": 1000, "ic": 150},
-    "Low False-Alarm Mode": {"horizon": 18, "budget": 4.0, "dur": 2.0, "thr": 0.65, "mc": 800, "ic": 200},
-}
+def init_state() -> None:
+    if "audit_log" not in st.session_state:
+        st.session_state.audit_log = []
+
+
+def record_override(machine_id: str, action: str, operator: str, model_name: str, reason: str) -> None:
+    st.session_state.audit_log.append({
+        "logged_at_utc": datetime.now(timezone.utc).isoformat(),
+        "machine_id": machine_id,
+        "action": action,
+        "operator": operator.strip() or "maintenance_lead",
+        "model_active": model_name,
+        "reason": reason.strip(),
+    })
 
 
 def style_dark_ax(ax, title: str, xlabel: str = "", ylabel: str = "") -> None:
@@ -206,6 +235,97 @@ def kpi_html(label: str, value: str, sub: str, variant: str = "") -> str:
     )
 
 
+def classify_machine(machine_id: str, peak_risk: float) -> Tuple[str, str, str, str]:
+    if machine_id == NEW_MACHINE:
+        return "m-new", "b-new", "NEW / LIMITED", "#38bdf8"
+    if peak_risk >= RISK_CRITICAL:
+        return "m-critical", "b-critical", "CRITICAL", "#ef4444"
+    if peak_risk >= RISK_WATCH:
+        return "m-watch", "b-watch", "WATCH", "#f59e0b"
+    return "m-healthy", "b-healthy", "HEALTHY", "#10b981"
+
+
+def build_simulator_vector(
+    hours_since_pm: float,
+    vibration: float,
+    temperature: float,
+    load: float,
+    vib_missing: bool,
+) -> np.ndarray:
+    values = {
+        "hours_since_maintenance": hours_since_pm,
+        "operating_hours": hours_since_pm + 200.0,
+        "load": load,
+        "temp_clean": temperature,
+        "vib_clean": vibration,
+        "temp_is_missing": 0.0,
+        "vib_is_missing": 1.0 if vib_missing else 0.0,
+        "temp_roll_mean_6h": temperature - 0.5,
+        "vib_roll_mean_6h": vibration - 0.05,
+        "vib_roll_std_6h": 0.18 if vibration > 2.2 else 0.08,
+        "temp_delta_6h": max(0.0, (temperature - 48.0) * 0.25),
+        "vib_delta_6h": max(0.0, (vibration - 1.7) * 0.35),
+        "vib_load_ratio": vibration / max(load, 0.15),
+        "vib_ema_12h": vibration - 0.08,
+    }
+    return np.array([[values[col] for col in FEATURE_COLUMNS]], dtype=float)
+
+
+def compute_budget_tradeoff(
+    eval_df: pd.DataFrame,
+    insp_duration: float,
+    threshold: float,
+    missed_cost: float,
+    insp_cost: float,
+) -> Tuple[pd.DataFrame, pd.Series]:
+    rows: List[Dict] = []
+    for b in [2.0, 4.0, 6.0, 8.0, 10.0]:
+        s = simulate_inspection_schedule(
+            eval_df,
+            daily_budget_hours=b,
+            inspection_duration_hours=insp_duration,
+            min_risk_threshold=threshold,
+            missed_fault_cost=missed_cost,
+            inspection_cost=insp_cost,
+        )
+        rows.append({
+            "Daily Budget (h)": b,
+            "Inspections": s.total_inspections_scheduled,
+            "Caught": s.events_caught,
+            "Missed": s.events_missed,
+            "Unnecessary": s.unnecessary_inspections,
+            "Missed Cost ($)": round(s.events_missed * missed_cost, 2),
+            "Inspection Cost ($)": round(s.total_inspections_scheduled * insp_cost, 2),
+            "Total Cost ($)": s.total_cost,
+        })
+    df = pd.DataFrame(rows)
+    return df, df.loc[df["Total Cost ($)"].idxmin()]
+
+
+def load_replay_csv(uploaded_file, horizon_hours: float, model) -> pd.DataFrame | None:
+    if uploaded_file is None:
+        return None
+    try:
+        up_raw = pd.read_csv(uploaded_file)
+        if up_raw.empty:
+            st.error("Uploaded CSV is empty.")
+            return None
+        missing = REQUIRED_SCHEMA - set(up_raw.columns)
+        if missing:
+            st.error(f"Uploaded CSV is missing required columns: {sorted(missing)}")
+            return None
+        if up_raw["operating_hours"].isna().any():
+            st.error("Column `operating_hours` contains missing values.")
+            return None
+        replay_feat = prepare_features_and_targets(up_raw, horizon_hours=horizon_hours)
+        X_up, _ = get_feature_matrix(replay_feat)
+        replay_feat["risk_score"] = model.predict_proba(X_up)
+        return replay_feat
+    except Exception as exc:
+        st.error(f"Could not process CSV: {exc}")
+        return None
+
+
 @st.cache_data(show_spinner="Training ML-10 models & scoring workshop fleet...")
 def run_pipeline(horizon_hours: float):
     raw_df = simulate_workshop_fleet(
@@ -215,52 +335,49 @@ def run_pipeline(horizon_hours: float):
         raw_df, horizon_hours=horizon_hours, exclude_post_fault=True
     )
 
-    fleet_hist = feat_df[
-        feat_df["machine_id"].isin(["M-01", "M-02", "M-03", "M-04", "M-05", "M-06"])
-    ].copy()
+    fleet_hist = feat_df[feat_df["machine_id"].isin(TRAIN_MACHINES)].copy()
     cutoff = fleet_hist["timestamp"].quantile(0.70)
     train_df = fleet_hist[fleet_hist["timestamp"] <= cutoff].copy()
     time_test_df = fleet_hist[fleet_hist["timestamp"] > cutoff].copy()
-    holdout_df = feat_df[feat_df["machine_id"] == "M-07"].copy()
-    new_df = feat_df[feat_df["machine_id"] == "M-08"].copy()
+    holdout_df = feat_df[feat_df["machine_id"] == HOLDOUT_MACHINE].copy()
+    new_df = feat_df[feat_df["machine_id"] == NEW_MACHINE].copy()
 
     X_tr, y_tr = get_feature_matrix(train_df)
     X_tm, _ = get_feature_matrix(time_test_df)
     X_ho, _ = get_feature_matrix(holdout_df)
 
-    baseline = UsageAgeBaseline().fit(X_tr, y_tr)
-    gbt = CalibratedGBTModel().fit(X_tr, y_tr)
-    hazard = DiscreteHazardModel().fit(X_tr, y_tr)
+    model_map = {
+        "Calibrated GBT Classifier": CalibratedGBTModel().fit(X_tr, y_tr),
+        "Discrete-Time Hazard Model": DiscreteHazardModel().fit(X_tr, y_tr),
+        "Usage-Age Baseline": UsageAgeBaseline().fit(X_tr, y_tr),
+    }
 
     eval_rows = []
-    for m in [baseline, gbt, hazard]:
-        eval_rows.append(
-            evaluate_predictions(time_test_df, m.predict_proba(X_tm), m.name, "Time-Ordered (M-01..M-06)")
-        )
-        eval_rows.append(
-            evaluate_predictions(holdout_df, m.predict_proba(X_ho), m.name, "Machine-Held-Out (M-07)")
-        )
+    for name in MODEL_NAMES:
+        mdl = model_map[name]
+        p_tm = mdl.predict_proba(X_tm)
+        p_ho = mdl.predict_proba(X_ho)
+        r_tm = evaluate_predictions(time_test_df, p_tm, name, "Time-Ordered (M-01..M-06)")
+        r_ho = evaluate_predictions(holdout_df, p_ho, name, f"Machine-Held-Out ({HOLDOUT_MACHINE})")
+        r_tm["brier"] = round(float(brier_score_loss(time_test_df["target_at_risk"], p_tm)), 4)
+        r_ho["brier"] = round(float(brier_score_loss(holdout_df["target_at_risk"], p_ho)), 4)
+        eval_rows.extend([r_tm, r_ho])
 
     eval_comb = pd.concat([time_test_df, holdout_df], ignore_index=True)
     X_comb, _ = get_feature_matrix(eval_comb)
-    eval_comb["Calibrated GBT Classifier"] = gbt.predict_proba(X_comb)
-    eval_comb["Discrete-Time Hazard Model"] = hazard.predict_proba(X_comb)
-    eval_comb["Usage-Age Baseline"] = baseline.predict_proba(X_comb)
-
     feat_df = feat_df.copy()
     X_all, _ = get_feature_matrix(feat_df)
-    feat_df["Calibrated GBT Classifier"] = gbt.predict_proba(X_all)
-    feat_df["Discrete-Time Hazard Model"] = hazard.predict_proba(X_all)
-    feat_df["Usage-Age Baseline"] = baseline.predict_proba(X_all)
-
-    known = set(train_df[train_df["censoring_flag"] == 0]["machine_id"].unique())
     X_new, _ = get_feature_matrix(new_df)
-    new_scores = {
-        "Calibrated GBT Classifier": gbt.predict_proba(X_new),
-        "Discrete-Time Hazard Model": hazard.predict_proba(X_new),
-        "Usage-Age Baseline": baseline.predict_proba(X_new),
-    }
 
+    new_scores: Dict[str, np.ndarray] = {}
+    for name in MODEL_NAMES:
+        mdl = model_map[name]
+        eval_comb[name] = mdl.predict_proba(X_comb)
+        feat_df[name] = mdl.predict_proba(X_all)
+        new_scores[name] = mdl.predict_proba(X_new)
+
+    known_with_history = set(train_df[train_df["censoring_flag"] == 0]["machine_id"].unique())
+    gbt = model_map["Calibrated GBT Classifier"]
     eda = {
         "raw_rows": len(raw_df),
         "pre_fault_rows": len(feat_df),
@@ -271,26 +388,19 @@ def run_pipeline(horizon_hours: float):
         "total_resets": int((feat_df["maintenance_event"] == 1).sum()),
     }
     return (
-        pd.DataFrame(eval_rows),
-        eval_comb,
-        new_df,
-        new_scores,
-        known,
-        {"Calibrated GBT Classifier": gbt, "Discrete-Time Hazard Model": hazard, "Usage-Age Baseline": baseline},
-        gbt.feature_means_,
-        gbt.feature_stds_,
-        eda,
-        feat_df,
-        raw_df,
+        pd.DataFrame(eval_rows), eval_comb, new_df, new_scores, known_with_history,
+        model_map, gbt.feature_means_, gbt.feature_stds_, eda, feat_df, raw_df,
     )
 
 
+init_state()
+
 with st.sidebar:
     st.markdown(
-        """
+        f"""
         <div class="sb-brand">
           <div class="sb-brand-title">⚙️ ML-10 Command</div>
-          <div class="sb-brand-sub"><span class="sb-dot"></span>Advisory System Online • v1.0.0</div>
+          <div class="sb-brand-sub"><span class="sb-dot"></span>Advisory System Online • v{APP_VERSION}</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -301,12 +411,7 @@ with st.sidebar:
     preset = SCENARIO_PRESETS[preset_name]
 
     st.markdown('<div class="sb-section">Active Scoring Model</div>', unsafe_allow_html=True)
-    active_model_name = st.selectbox(
-        "Model for Alerts & Schedule",
-        ["Calibrated GBT Classifier", "Discrete-Time Hazard Model", "Usage-Age Baseline"],
-        index=0,
-        label_visibility="collapsed",
-    )
+    active_model_name = st.selectbox("Model", MODEL_NAMES, index=0, label_visibility="collapsed")
 
     st.markdown('<div class="sb-section">Policy Controls</div>', unsafe_allow_html=True)
     horizon = st.slider("Fault Horizon (hours)", 12, 48, int(preset["horizon"]), step=6)
@@ -322,17 +427,8 @@ with st.sidebar:
     uploaded_csv = st.file_uploader("Upload machine trace CSV", type=["csv"], help="9-column ML-10 schema.")
 
 (
-    results_df,
-    eval_comb,
-    new_df,
-    new_scores,
-    known,
-    model_map,
-    t_means,
-    t_stds,
-    eda,
-    feat_df,
-    raw_df,
+    results_df, eval_comb, new_df, new_scores, known_with_history,
+    model_map, t_means, t_stds, eda, feat_df, raw_df,
 ) = run_pipeline(float(horizon))
 
 active_model = model_map[active_model_name]
@@ -343,34 +439,34 @@ feat_df["risk_score"] = feat_df[active_model_name]
 new_probs = new_scores[active_model_name]
 machines_list = sorted(feat_df["machine_id"].unique().tolist())
 
-crit_cnt = watch_cnt = ok_cnt = 0
+pulse = {"crit": 0, "watch": 0, "ok": 0, "new": 0}
 for mid in machines_list:
-    if mid == "M-08":
-        continue
     pk = float(feat_df[feat_df["machine_id"] == mid]["risk_score"].tail(48).max())
-    if pk >= 0.65:
-        crit_cnt += 1
-    elif pk >= 0.35:
-        watch_cnt += 1
+    if mid == NEW_MACHINE:
+        pulse["new"] += 1
+    elif pk >= RISK_CRITICAL:
+        pulse["crit"] += 1
+    elif pk >= RISK_WATCH:
+        pulse["watch"] += 1
     else:
-        ok_cnt += 1
+        pulse["ok"] += 1
 
 with st.sidebar:
     st.markdown('<div class="sb-section">Fleet Pulse (Last 48h)</div>', unsafe_allow_html=True)
     st.markdown(
         f"""
         <div class="sb-pulse">
-          <div class="sb-pulse-item"><span class="sb-pulse-num" style="color:#ef4444;">{crit_cnt}</span>Crit</div>
-          <div class="sb-pulse-item"><span class="sb-pulse-num" style="color:#f59e0b;">{watch_cnt}</span>Watch</div>
-          <div class="sb-pulse-item"><span class="sb-pulse-num" style="color:#10b981;">{ok_cnt}</span>OK</div>
-          <div class="sb-pulse-item"><span class="sb-pulse-num" style="color:#38bdf8;">1</span>New</div>
+          <div class="sb-pulse-item"><span class="sb-pulse-num" style="color:#ef4444;">{pulse['crit']}</span>Crit</div>
+          <div class="sb-pulse-item"><span class="sb-pulse-num" style="color:#f59e0b;">{pulse['watch']}</span>Watch</div>
+          <div class="sb-pulse-item"><span class="sb-pulse-num" style="color:#10b981;">{pulse['ok']}</span>OK</div>
+          <div class="sb-pulse-item"><span class="sb-pulse-num" style="color:#38bdf8;">{pulse['new']}</span>New</div>
         </div>
         """,
         unsafe_allow_html=True,
     )
     st.caption(
         f"• Train/Time Split: `M-01`–`M-06`\n"
-        f"• Held-Out: `M-07` | New: `M-08`\n"
+        f"• Held-Out: `{HOLDOUT_MACHINE}` | New: `{NEW_MACHINE}`\n"
         f"• Overrides Logged: **{len(st.session_state.audit_log)}**"
     )
 
@@ -384,7 +480,7 @@ st.markdown(
       <div class="hero-pill">ML-10 • INDUSTRIAL PREDICTIVE MAINTENANCE PLATFORM</div>
       <div class="hero-title">Workshop Machine Failure Forecaster</div>
       <p class="hero-sub">
-        End-to-end reliability monitoring, maintenance-reset-aware risk modeling, calibrated
+        End-to-end reliability monitoring, maintenance-reset-aware risk modeling, Brier-calibrated
         uncertainty analysis, interactive what-if simulation, and cost-optimal inspection scheduling.
       </p>
     </div>
@@ -419,25 +515,9 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-replay_df = None
-if uploaded_csv is not None:
-    try:
-        up_raw = pd.read_csv(uploaded_csv)
-        required = {
-            "machine_id", "timestamp", "operating_hours", "temperature",
-            "vibration", "load", "maintenance_event", "fault_date", "censoring_flag",
-        }
-        missing = required - set(up_raw.columns)
-        if missing:
-            st.error(f"Uploaded CSV is missing required columns: {sorted(missing)}")
-        else:
-            replay_feat = prepare_features_and_targets(up_raw, horizon_hours=float(horizon))
-            X_up, _ = get_feature_matrix(replay_feat)
-            replay_feat["risk_score"] = active_model.predict_proba(X_up)
-            replay_df = replay_feat
-            st.success(f"Offline Replay loaded ({active_model_name}): {len(replay_df):,} pre-fault rows scored.")
-    except Exception as exc:
-        st.error(f"Could not process CSV: {exc}")
+replay_df = load_replay_csv(uploaded_csv, float(horizon), active_model)
+if replay_df is not None:
+    st.success(f"Offline Replay loaded ({active_model_name}): {len(replay_df):,} pre-fault rows scored.")
 
 sched = simulate_inspection_schedule(
     eval_comb,
@@ -447,29 +527,9 @@ sched = simulate_inspection_schedule(
     missed_fault_cost=float(missed_cost),
     inspection_cost=float(insp_cost),
 )
-
-tradeoff = []
-for b in [2.0, 4.0, 6.0, 8.0, 10.0]:
-    s = simulate_inspection_schedule(
-        eval_comb,
-        daily_budget_hours=b,
-        inspection_duration_hours=insp_duration,
-        min_risk_threshold=threshold,
-        missed_fault_cost=float(missed_cost),
-        inspection_cost=float(insp_cost),
-    )
-    tradeoff.append({
-        "Daily Budget (h)": b,
-        "Inspections": s.total_inspections_scheduled,
-        "Caught": s.events_caught,
-        "Missed": s.events_missed,
-        "Unnecessary": s.unnecessary_inspections,
-        "Missed Cost ($)": round(s.events_missed * float(missed_cost), 2),
-        "Inspection Cost ($)": round(s.total_inspections_scheduled * float(insp_cost), 2),
-        "Total Cost ($)": s.total_cost,
-    })
-tradeoff_df = pd.DataFrame(tradeoff)
-best_row = tradeoff_df.loc[tradeoff_df["Total Cost ($)"].idxmin()]
+tradeoff_df, best_row = compute_budget_tradeoff(
+    eval_comb, insp_duration, threshold, float(missed_cost), float(insp_cost)
+)
 
 k1, k2, k3, k4, k5 = st.columns(5)
 k1.markdown(kpi_html("Daily Budget", f"{budget:.0f} h", f"Optimal: {best_row['Daily Budget (h)']:.0f} h/day"), unsafe_allow_html=True)
@@ -480,39 +540,33 @@ k5.markdown(kpi_html("Total Cost", f"${sched.total_cost:,.0f}", f"Best possible:
 
 st.write("")
 
-tabs = st.tabs([
-    "🏭 Fleet",
-    "🚨 Alerts",
-    "📈 Explorer",
-    "🧪 Simulator",
-    "📊 Models",
-    "🗓️ Schedule",
-    "📝 Audit",
-    "ℹ️ Report",
-])
+tabs = st.tabs(["🏭 Fleet", "🚨 Alerts", "📈 Explorer", "🧪 Simulator", "📊 Models", "🗓️ Schedule", "📝 Audit", "ℹ️ Report"])
 
 with tabs[0]:
     st.subheader("Live Fleet Health Status")
-    st.caption(f"Showing peak 48-hour risk scores from **{active_model_name}**. Only `M-08` is a new machine with no history (`AT-02`).")
+    st.caption(f"Showing peak 48-hour risk scores from **{active_model_name}**. Only `{NEW_MACHINE}` is a brand-new machine with zero failure history (`AT-02`).")
 
     cols = st.columns(4)
     fleet_summary_rows = []
+    eda_machine_rows = []
     for idx, mid in enumerate(machines_list):
         mdf = feat_df[feat_df["machine_id"] == mid]
+        rmdf = raw_df[raw_df["machine_id"] == mid]
         latest = mdf.iloc[-1]
         peak_risk = float(mdf["risk_score"].tail(48).max())
         resets = int((mdf["maintenance_event"] == 1).sum())
         fleet_summary_rows.append({"Machine": mid, "Peak Risk": peak_risk})
+        eda_machine_rows.append({
+            "Machine": mid, "Rows": len(mdf),
+            "Mean Vib": round(float(mdf["vib_clean"].mean()), 2),
+            "Max Vib": round(float(mdf["vib_clean"].max()), 2),
+            "Mean Temp (°C)": round(float(mdf["temp_clean"].mean()), 1),
+            "Resets": resets,
+            "Vib Missing (%)": round(float(rmdf["vibration"].isna().mean()) * 100, 1),
+            "Fault Runs": int(mdf[mdf["censoring_flag"] == 0]["run_id"].nunique()),
+        })
 
-        if mid == "M-08":
-            card_cls, badge_cls, status_lbl, bar_clr = "m-new", "b-new", "NEW / LIMITED", "#38bdf8"
-        elif peak_risk >= 0.65:
-            card_cls, badge_cls, status_lbl, bar_clr = "m-critical", "b-critical", "CRITICAL", "#ef4444"
-        elif peak_risk >= 0.35:
-            card_cls, badge_cls, status_lbl, bar_clr = "m-watch", "b-watch", "WATCH", "#f59e0b"
-        else:
-            card_cls, badge_cls, status_lbl, bar_clr = "m-healthy", "b-healthy", "HEALTHY", "#10b981"
-
+        card_cls, badge_cls, status_lbl, bar_clr = classify_machine(mid, peak_risk)
         bar_pct = int(min(100, max(4, round(peak_risk * 100))))
         cols[idx % 4].markdown(
             f"""
@@ -537,40 +591,28 @@ with tabs[0]:
         fsum_df = pd.DataFrame(fleet_summary_rows).sort_values("Peak Risk", ascending=True)
         fig_f, ax_f = plt.subplots(figsize=(7.2, 3.2))
         fig_f.patch.set_facecolor("#0f172a")
-        bar_clrs = [
-            "#38bdf8" if m == "M-08" else ("#ef4444" if r >= 0.65 else ("#f59e0b" if r >= 0.35 else "#10b981"))
-            for m, r in zip(fsum_df["Machine"], fsum_df["Peak Risk"])
-        ]
+        bar_clrs = [classify_machine(m, r)[3] for m, r in zip(fsum_df["Machine"], fsum_df["Peak Risk"])]
         ax_f.barh(fsum_df["Machine"], fsum_df["Peak Risk"], color=bar_clrs)
         ax_f.axvline(threshold, color="#f8fafc", linestyle=":", linewidth=1.2, label=f"Threshold ({threshold:.2f})")
         ax_f.set_xlim(0, 1.05)
         style_dark_ax(ax_f, "Fleet Peak Risk Ranking (Last 48h)", xlabel="Risk Score")
         ax_f.legend(facecolor="#0f172a", labelcolor="#f8fafc", fontsize=8.5)
-        plt.tight_layout()
-        st.pyplot(fig_f)
-        plt.close(fig_f)
+        plt.tight_layout(); st.pyplot(fig_f); plt.close(fig_f)
 
     with c_right:
         fig_dq, ax_dq = plt.subplots(figsize=(5.2, 3.2))
         fig_dq.patch.set_facecolor("#0f172a")
         dq_labels = ["Temp Missing", "Vib Missing", "At-Risk Rate", "Post-Fault\nExcluded"]
         dq_vals = [
-            eda["temp_missing_pct"],
-            eda["vib_missing_pct"],
-            eda["at_risk_pct"],
+            eda["temp_missing_pct"], eda["vib_missing_pct"], eda["at_risk_pct"],
             round((eda["post_fault_excluded"] / max(1, eda["raw_rows"])) * 100, 2),
         ]
         ax_dq.bar(dq_labels, dq_vals, color=["#38bdf8", "#818cf8", "#f59e0b", "#ef4444"])
         style_dark_ax(ax_dq, "Data Quality & Imbalance (%)", ylabel="Percent of Rows (%)")
-        plt.tight_layout()
-        st.pyplot(fig_dq)
-        plt.close(fig_dq)
+        plt.tight_layout(); st.pyplot(fig_dq); plt.close(fig_dq)
 
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Pre-Fault Records", f"{eda['pre_fault_rows']:,}")
-    m2.metric("Post-Fault Excluded", eda["post_fault_excluded"])
-    m3.metric("Maintenance Resets", eda["total_resets"])
-    m4.metric("At-Risk Class Rate", f"{eda['at_risk_pct']}%")
+    with st.expander("📋 Per-Machine Telemetry & Missingness Summary (EDA)", expanded=False):
+        st.dataframe(pd.DataFrame(eda_machine_rows), use_container_width=True, hide_index=True)
 
 with tabs[1]:
     source_df = replay_df if replay_df is not None else eval_comb
@@ -579,7 +621,7 @@ with tabs[1]:
 
     alerts = build_actionable_alerts(
         source_df, source_df["risk_score"].to_numpy(),
-        known_machines_with_history=known, train_means=t_means, train_stds=t_stds,
+        known_machines_with_history=known_with_history, train_means=t_means, train_stds=t_stds,
         horizon_hours=float(horizon), threshold=threshold,
     )
 
@@ -594,8 +636,10 @@ with tabs[1]:
         ])
 
         fc1, fc2, fc3 = st.columns([1.4, 1.4, 1.2])
-        f_machines = fc1.multiselect("Filter Machine", sorted(full_alert_df["Machine"].unique().tolist()), default=sorted(full_alert_df["Machine"].unique().tolist()))
-        f_conf = fc2.multiselect("Filter Confidence", sorted(full_alert_df["Confidence"].unique().tolist()), default=sorted(full_alert_df["Confidence"].unique().tolist()))
+        m_opts = sorted(full_alert_df["Machine"].unique().tolist())
+        c_opts = sorted(full_alert_df["Confidence"].unique().tolist())
+        f_machines = fc1.multiselect("Filter Machine", m_opts, default=m_opts)
+        f_conf = fc2.multiselect("Filter Confidence", c_opts, default=c_opts)
         f_min_risk = fc3.slider("Min Displayed Risk", float(threshold), 1.0, float(threshold), 0.05)
 
         filt_df = full_alert_df[
@@ -606,11 +650,18 @@ with tabs[1]:
 
         if len(filt_df) > 0:
             top_a = filt_df.iloc[0]
-            st.info(
+            spot_l, spot_r = st.columns([3.2, 1.2])
+            spot_l.info(
                 f"**#1 Priority Alert:** `{top_a['Machine']}` @ `{top_a['Timestamp']}` | "
                 f"**Risk:** `{top_a['Risk']:.3f}` | **Est. Lead:** `~{top_a['Est. Lead (h)']} h` | "
                 f"**Confidence:** `{top_a['Confidence']}`"
             )
+            if spot_r.button("⚡ Force Inspect #1", use_container_width=True):
+                record_override(
+                    str(top_a["Machine"]), "FORCE_INSPECT", "operator_dashboard",
+                    active_model_name, f"Quick-action from #1 alert (risk={top_a['Risk']:.3f})",
+                )
+                st.toast(f"Logged FORCE_INSPECT for {top_a['Machine']}!", icon="✅")
 
             top_match = source_df[
                 (source_df["machine_id"] == top_a["Machine"])
@@ -618,17 +669,14 @@ with tabs[1]:
             ]
             if len(top_match) > 0:
                 x_vec = top_match.iloc[0][FEATURE_COLUMNS].to_numpy(dtype=float)
-                z_scores = (x_vec - t_means) / t_stds
-                z_ser = pd.Series(z_scores, index=FEATURE_COLUMNS).sort_values(key=abs, ascending=False).head(8)
+                z_ser = pd.Series((x_vec - t_means) / t_stds, index=FEATURE_COLUMNS).sort_values(key=abs, ascending=False).head(8)
                 fig_z, ax_z = plt.subplots(figsize=(9.5, 2.8))
                 fig_z.patch.set_facecolor("#0f172a")
                 colors = ["#ef4444" if v > 0 else "#38bdf8" for v in z_ser.values[::-1]]
                 ax_z.barh(z_ser.index[::-1], z_ser.values[::-1], color=colors)
                 ax_z.axvline(0, color="#94a3b8", linewidth=1)
                 style_dark_ax(ax_z, f"Root-Cause Signal Deviations for {top_a['Machine']} (z-score)", xlabel="Std. Deviations from Training Mean")
-                plt.tight_layout()
-                st.pyplot(fig_z)
-                plt.close(fig_z)
+                plt.tight_layout(); st.pyplot(fig_z); plt.close(fig_z)
 
             st.caption(f"Showing {min(40, len(filt_df))} of {len(filt_df)} matching alerts.")
             st.dataframe(filt_df.head(40), use_container_width=True, hide_index=True)
@@ -639,8 +687,8 @@ with tabs[1]:
         st.info("No alerts above the selected threshold. Lower the slider in the sidebar.")
 
     st.divider()
-    st.subheader("New Machine Applicability Check — M-08 (AT-02)")
-    new_alerts = build_actionable_alerts(new_df.tail(5), new_probs[-5:], known, t_means, t_stds, float(horizon), 0.0)
+    st.subheader(f"New Machine Applicability Check — {NEW_MACHINE} (AT-02)")
+    new_alerts = build_actionable_alerts(new_df.tail(5), new_probs[-5:], known_with_history, t_means, t_stds, float(horizon), 0.0)
     if new_alerts:
         na = new_alerts[0]
         st.warning(f"**Machine:** `{na.machine_id}` | **Latest Risk:** `{na.risk_score:.3f}` | **Confidence:** `{na.confidence_label}` | **Status:** {na.applicability_status}")
@@ -658,14 +706,14 @@ with tabs[2]:
     fig, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=(11, 7.6), sharex=False)
     fig.patch.set_facecolor("#0f172a")
     style_dark_ax(ax1, f"{sel_machine} — Vibration Stream & Maintenance Resets", ylabel="Vibration (mm/s)")
-    style_dark_ax(ax2, f"{sel_machine} — Temperature & Operating Load", ylabel="Temperature (°C)")
+    style_dark_ax(ax2, f"{sel_machine} — Temperature Stream", ylabel="Temperature (°C)")
     style_dark_ax(ax3, f"{sel_machine} — Predicted Near-Term Fault Risk", xlabel="Cumulative Operating Hours", ylabel="Risk Score")
 
     ax1.plot(mdf["operating_hours"], mdf["vib_clean"], color="#38bdf8", linewidth=1.6, label=f"{sel_machine} Vibration")
     for _, r in resets_df.iterrows():
         ax1.axvline(r["operating_hours"], color="#10b981", linestyle="--", alpha=0.85, linewidth=1.2, label="Maint. Reset")
         ax2.axvline(r["operating_hours"], color="#10b981", linestyle="--", alpha=0.55, linewidth=1.0)
-    ax2.plot(mdf["operating_hours"], mdf["temp_clean"], color="#fb923c", linewidth=1.5, label="Temperature (°C)")
+    ax2.plot(mdf["operating_hours"], mdf["temp_clean"], color="#fb923c", linewidth=1.5, label=f"{sel_machine} Temp")
 
     if cmp_machine != "None":
         cdf = feat_df[feat_df["machine_id"] == cmp_machine].sort_values("operating_hours")
@@ -673,9 +721,8 @@ with tabs[2]:
         ax2.plot(cdf["operating_hours"], cdf["temp_clean"], color="#a78bfa", linewidth=1.2, alpha=0.8, label=f"{cmp_machine} Temp")
 
     if show_all_models:
-        ax3.plot(mdf["operating_hours"], mdf["Calibrated GBT Classifier"], color="#38bdf8", linewidth=1.6, label="Cal. GBT")
-        ax3.plot(mdf["operating_hours"], mdf["Discrete-Time Hazard Model"], color="#f59e0b", linewidth=1.3, alpha=0.85, label="Hazard")
-        ax3.plot(mdf["operating_hours"], mdf["Usage-Age Baseline"], color="#94a3b8", linewidth=1.1, alpha=0.75, label="Baseline")
+        for nm, clr, lw in [("Calibrated GBT Classifier", "#38bdf8", 1.6), ("Discrete-Time Hazard Model", "#f59e0b", 1.3), ("Usage-Age Baseline", "#94a3b8", 1.1)]:
+            ax3.plot(mdf["operating_hours"], mdf[nm], color=clr, linewidth=lw, label=nm.split()[0])
     else:
         ax3.plot(mdf["operating_hours"], mdf["risk_score"], color="#f97316", linewidth=1.6, label=active_model_name)
 
@@ -687,25 +734,15 @@ with tabs[2]:
         by_label = dict(zip(labels, handles))
         ax.legend(by_label.values(), by_label.keys(), facecolor="#0f172a", labelcolor="#f8fafc", loc="upper left", fontsize=8.5)
 
-    plt.tight_layout()
-    st.pyplot(fig)
-    plt.close(fig)
-
+    plt.tight_layout(); st.pyplot(fig); plt.close(fig)
     st.download_button(f"⬇️ Download {sel_machine} Telemetry CSV", mdf.to_csv(index=False).encode("utf-8"), file_name=f"{sel_machine}_telemetry.csv", mime="text/csv")
 
 with tabs[3]:
     st.subheader("🧪 Live What-If Risk Simulator")
     st.caption("Pick a preset or drag sliders live during your viva to compare all 3 models instantly.")
 
-    sim_preset = st.radio("Quick Scenario", ["Custom", "Healthy Post-PM", "Rising Wear", "Imminent Fault", "Sensor Gap Dropout"], horizontal=True)
-    defaults = {
-        "Custom": (180.0, 2.45, 56.0, 0.70, False),
-        "Healthy Post-PM": (25.0, 1.72, 49.5, 0.55, False),
-        "Rising Wear": (195.0, 2.55, 57.5, 0.72, False),
-        "Imminent Fault": (275.0, 3.65, 66.0, 0.88, False),
-        "Sensor Gap Dropout": (210.0, 2.60, 58.0, 0.75, True),
-    }
-    d_hrs, d_vib, d_temp, d_load, d_gap = defaults[sim_preset]
+    sim_preset = st.radio("Quick Scenario", list(SIMULATOR_PRESETS.keys()), horizontal=True)
+    d_hrs, d_vib, d_temp, d_load, d_gap = SIMULATOR_PRESETS[sim_preset]
 
     s1, s2 = st.columns(2)
     with s1:
@@ -717,17 +754,7 @@ with tabs[3]:
         sim_is_new = st.checkbox("Treat as New Machine (No Failure History / AT-02)", value=False)
         sim_missing = st.checkbox("Simulate Vibration Sensor Gap", value=d_gap)
 
-    x_sim = np.array([[
-        sim_hrs, sim_hrs + 200.0, sim_load, sim_temp, sim_vib,
-        0.0, 1.0 if sim_missing else 0.0,
-        sim_temp - 0.5, sim_vib - 0.05,
-        0.18 if sim_vib > 2.2 else 0.08,
-        max(0.0, (sim_temp - 48.0) * 0.25),
-        max(0.0, (sim_vib - 1.7) * 0.35),
-        sim_vib / max(sim_load, 0.15),
-        sim_vib - 0.08,
-    ]], dtype=float)
-
+    x_sim = build_simulator_vector(sim_hrs, sim_vib, sim_temp, sim_load, sim_missing)
     scores_sim = {name: float(mdl.predict_proba(x_sim)[0]) for name, mdl in model_map.items()}
     sim_prob = scores_sim[active_model_name]
     sim_lead = max(1.0, round(float(horizon) * (1.0 - min(sim_prob, 0.95)), 1))
@@ -754,16 +781,14 @@ with tabs[3]:
     ax_sim.set_xlim(0, 1.05)
     style_dark_ax(ax_sim, "Live Prediction Comparison Across All 3 Models", xlabel="Predicted Fault Probability")
     ax_sim.legend(facecolor="#0f172a", labelcolor="#f8fafc", fontsize=8.5)
-    plt.tight_layout()
-    st.pyplot(fig_sim)
-    plt.close(fig_sim)
+    plt.tight_layout(); st.pyplot(fig_sim); plt.close(fig_sim)
 
 with tabs[4]:
     st.subheader("Model Comparison Table (FR-02 / FR-03)")
     display_df = results_df.rename(columns={
         "split": "Split", "model": "Model", "pr_auc": "PR-AUC", "roc_auc": "ROC-AUC",
-        "total_events": "Events", "events_caught": "Caught", "event_recall": "Event Recall",
-        "median_lead_hours": "Lead (h)", "false_alarms_per_day": "False Alarms/Day",
+        "brier": "Brier ↓", "total_events": "Events", "events_caught": "Caught",
+        "event_recall": "Event Recall", "median_lead_hours": "Lead (h)", "false_alarms_per_day": "False Alarms/Day",
     })
     st.dataframe(display_df, use_container_width=True, hide_index=True)
     st.download_button("⬇️ Download Results Table CSV", display_df.to_csv(index=False).encode("utf-8"), file_name="ml10_results.csv", mime="text/csv")
@@ -800,8 +825,9 @@ with tabs[4]:
         fig_cal, ax_cal = plt.subplots(figsize=(4.4, 3.4))
         fig_cal.patch.set_facecolor("#0f172a")
         prob_true, prob_pred = calibration_curve(y_ev, p_active, n_bins=8, strategy="quantile")
+        brier = brier_score_loss(y_ev, p_active)
         ax_cal.plot([0, 1], [0, 1], linestyle="--", color="#94a3b8", linewidth=1.2, label="Perfect")
-        ax_cal.plot(prob_pred, prob_true, marker="o", color="#10b981", linewidth=1.8, label=active_model_name.split()[0])
+        ax_cal.plot(prob_pred, prob_true, marker="o", color="#10b981", linewidth=1.8, label=f"Brier={brier:.3f}")
         style_dark_ax(ax_cal, "Reliability / Calibration", "Mean Predicted Risk", "Observed Rate")
         ax_cal.legend(facecolor="#0f172a", labelcolor="#f8fafc", fontsize=8)
         plt.tight_layout(); st.pyplot(fig_cal); plt.close(fig_cal)
@@ -896,11 +922,7 @@ with tabs[6]:
         if not o_reason.strip():
             st.error("Please provide a reason before recording an override.")
         else:
-            st.session_state.audit_log.append({
-                "logged_at_utc": datetime.now(timezone.utc).isoformat(),
-                "machine_id": o_machine, "action": o_action,
-                "operator": o_operator, "model_active": active_model_name, "reason": o_reason.strip(),
-            })
+            record_override(o_machine, o_action, o_operator, active_model_name, o_reason)
             st.success(f"Logged `{o_action}` for `{o_machine}`.")
 
     if st.session_state.audit_log:
@@ -926,25 +948,25 @@ with tabs[7]:
         st.markdown(f'<div class="check-card"><b>✅ NFR-01 (No Leakage):</b> {eda["post_fault_excluded"]} post-fault rows excluded before feature computation.</div>', unsafe_allow_html=True)
         st.markdown(f'<div class="check-card"><b>✅ AT-01 (Maint. Resets):</b> {eda["total_resets"]} reset boundaries enforced inside rolling windows.</div>', unsafe_allow_html=True)
     with vc2:
-        st.markdown('<div class="check-card"><b>✅ AT-02 (New Machine):</b> <code>M-08</code> flagged as <code>LIMITED_APPLICABILITY</code> with low confidence.</div>', unsafe_allow_html=True)
-        st.markdown(f'<div class="check-card"><b>✅ AT-03 (Capacity Trade-Off):</b> Policy recalculated live across 2h–10h/day budgets.</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="check-card"><b>✅ AT-02 (New Machine):</b> <code>{NEW_MACHINE}</code> flagged as <code>LIMITED_APPLICABILITY</code> with low confidence.</div>', unsafe_allow_html=True)
+        st.markdown('<div class="check-card"><b>✅ AT-03 (Capacity Trade-Off):</b> Policy recalculated live across 2h–10h/day budgets.</div>', unsafe_allow_html=True)
 
     st.subheader("1-Click Executive Summary Report")
-    holdout_best = results_df[results_df["split"] == "Machine-Held-Out (M-07)"].sort_values("pr_auc", ascending=False).iloc[0]
+    holdout_best = results_df[results_df["split"] == f"Machine-Held-Out ({HOLDOUT_MACHINE})"].sort_values("pr_auc", ascending=False).iloc[0]
     summary_md = f"""# ML-10 Workshop Machine Failure Forecaster — Executive Summary
 
-**Generated:** {datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
+**App Version:** {APP_VERSION} | **Generated:** {datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
 **Preset:** {preset_name} | **Active Model:** {active_model_name}
 **Policy:** Horizon = {horizon}h | Budget = {budget}h/day | Duration = {insp_duration}h | Threshold = {threshold:.2f}
 
 ## Key Findings
 - **Pre-fault rows modeled:** {eda['pre_fault_rows']:,} ({eda['post_fault_excluded']} post-fault rows excluded per NFR-01)
-- **Best held-out model (M-07):** {holdout_best['model']} (PR-AUC: {holdout_best['pr_auc']}, ROC-AUC: {holdout_best['roc_auc']}, Event Recall: {holdout_best['event_recall']}, False Alarms/Day: {holdout_best['false_alarms_per_day']})
+- **Best held-out model ({HOLDOUT_MACHINE}):** {holdout_best['model']} (PR-AUC: {holdout_best['pr_auc']}, ROC-AUC: {holdout_best['roc_auc']}, Brier: {holdout_best['brier']}, Event Recall: {holdout_best['event_recall']}, False Alarms/Day: {holdout_best['false_alarms_per_day']})
 - **Current schedule outcome:** {sched.events_caught}/{sched.total_fault_events} faults caught, {sched.events_missed} missed, {sched.unnecessary_inspections} unnecessary checks, Total Cost: ${sched.total_cost:,.2f}
 - **Optimal daily budget:** {best_row['Daily Budget (h)']:.0f} h/day (min cost: ${best_row['Total Cost ($)']:,.2f})
 
 ## Safety & Applicability Disclaimer (NFR-02 / AT-02)
-Advisory only: recommends human inspection, does NOT guarantee prevention of physical failures or authorize automatic shutdown. New machines with zero failure history (e.g., M-08) report limited applicability and low epistemic confidence.
+Advisory only: recommends human inspection, does NOT guarantee prevention of physical failures or authorize automatic shutdown. New machines with zero failure history (e.g., {NEW_MACHINE}) report limited applicability and low epistemic confidence.
 """
     st.download_button("⬇️ Download Executive Summary (Markdown)", summary_md.encode("utf-8"), file_name="ml10_executive_summary.md", mime="text/markdown")
 
@@ -957,11 +979,11 @@ Advisory only: recommends human inspection, does NOT guarantee prevention of phy
         {"ID": "FR-05", "Description": "Actionable alerts with lead time, confidence & factors", "Module": "Alerts tab"},
         {"ID": "NFR-01", "Description": "Exclude post-fault rows from pre-fault features", "Module": "src/features.py"},
         {"ID": "NFR-02", "Description": "Advisory only — no guaranteed prevention claims", "Module": "Safety banner"},
-        {"ID": "NFR-03", "Description": "Offline replay upload & human override audit log", "Module": "Override tab / cli.py"},
+        {"ID": "NFR-03", "Description": "Offline replay upload & human override audit log", "Module": "Audit tab / cli.py"},
         {"ID": "AT-01", "Description": "Maintenance resets vibration rolling boundary", "Module": "tests/test_acceptance.py"},
         {"ID": "AT-02", "Description": "New machine M-08 states applicability limits", "Module": "tests/test_acceptance.py"},
         {"ID": "AT-03", "Description": "Reduced technician capacity trade-off recalculation", "Module": "tests/test_acceptance.py"},
     ])
     st.dataframe(req_df, use_container_width=True, hide_index=True)
 
-st.markdown('<div class="footer-note">ML-10 Workshop Machine Failure Forecaster • Predictive Maintenance + Uncertainty • Advisory Decision Support Only (NFR-02)</div>', unsafe_allow_html=True)
+st.markdown(f'<div class="footer-note">ML-10 Workshop Machine Failure Forecaster v{APP_VERSION} • Predictive Maintenance + Uncertainty • Advisory Decision Support Only (NFR-02)</div>', unsafe_allow_html=True)
