@@ -889,4 +889,242 @@ with tabs[3]:
         st.warning("New machine has zero failure history — system reports **LOW_EPISTEMIC_CONFIDENCE** instead of certainty.")
     elif sim_prob >= threshold:
         r3.metric("Recommendation", "INSPECT NOW")
-        st.error(f"Risk ({sim_prob:.3
+        st.error(f"Risk ({sim_prob:.3f}) ≥ threshold ({threshold:.2f}). Schedule human inspection.")
+    else:
+        r3.metric("Recommendation", "MONITOR")
+        st.success(f"Risk ({sim_prob:.3f}) < threshold ({threshold:.2f}). Continue routine monitoring.")
+
+    fig_sim, ax_sim = plt.subplots(figsize=(8.8, 2.5))
+    fig_sim.patch.set_facecolor("#0f172a")
+    m_names, m_vals = list(scores_sim.keys()), list(scores_sim.values())
+    ax_sim.barh(m_names, m_vals, color=["#ef4444" if v >= threshold else "#10b981" for v in m_vals])
+    ax_sim.axvline(threshold, color="#f8fafc", linestyle=":", linewidth=1.3, label=f"Threshold ({threshold:.2f})")
+    ax_sim.set_xlim(0, 1.05)
+    style_dark_ax(ax_sim, "Live Prediction Comparison Across All 3 Models", xlabel="Predicted Fault Probability")
+    ax_sim.legend(facecolor="#0f172a", labelcolor="#f8fafc", fontsize=8.5)
+    plt.tight_layout(); st.pyplot(fig_sim); plt.close(fig_sim)
+
+with tabs[4]:
+    st.subheader("Model Comparison Table (FR-02 / FR-03)")
+    display_df = results_df.rename(columns={
+        "split": "Split", "model": "Model", "pr_auc": "PR-AUC", "roc_auc": "ROC-AUC",
+        "brier": "Brier ↓", "total_events": "Events", "events_caught": "Caught",
+        "event_recall": "Event Recall", "median_lead_hours": "Lead (h)", "false_alarms_per_day": "False Alarms/Day",
+    })
+    st.dataframe(display_df, use_container_width=True, hide_index=True)
+    st.download_button("⬇️ Download Results Table CSV", display_df.to_csv(index=False).encode("utf-8"), file_name="ml10_results.csv", mime="text/csv")
+
+    y_ev = eval_comb["target_at_risk"].to_numpy(dtype=int)
+    p_gbt = eval_comb["Calibrated GBT Classifier"].to_numpy(dtype=float)
+    p_haz = eval_comb["Discrete-Time Hazard Model"].to_numpy(dtype=float)
+    p_base = eval_comb["Usage-Age Baseline"].to_numpy(dtype=float)
+    p_active = eval_comb[active_model_name].to_numpy(dtype=float)
+
+    col_p1, col_p2, col_p3 = st.columns(3)
+    with col_p1:
+        fig_pr, ax_pr = plt.subplots(figsize=(4.4, 3.4))
+        fig_pr.patch.set_facecolor("#0f172a")
+        for nm, prb, clr in [("Cal. GBT", p_gbt, "#38bdf8"), ("Hazard", p_haz, "#f59e0b"), ("Baseline", p_base, "#94a3b8")]:
+            prec, rec, _ = precision_recall_curve(y_ev, prb)
+            ax_pr.plot(rec, prec, color=clr, linewidth=1.8, label=f"{nm} ({average_precision_score(y_ev, prb):.2f})")
+        style_dark_ax(ax_pr, "Precision–Recall Curve", "Recall", "Precision")
+        ax_pr.legend(facecolor="#0f172a", labelcolor="#f8fafc", fontsize=8)
+        plt.tight_layout(); st.pyplot(fig_pr); plt.close(fig_pr)
+
+    with col_p2:
+        fig_roc, ax_roc = plt.subplots(figsize=(4.4, 3.4))
+        fig_roc.patch.set_facecolor("#0f172a")
+        for nm, prb, clr in [("Cal. GBT", p_gbt, "#38bdf8"), ("Hazard", p_haz, "#f59e0b"), ("Baseline", p_base, "#94a3b8")]:
+            fpr, tpr, _ = roc_curve(y_ev, prb)
+            ax_roc.plot(fpr, tpr, color=clr, linewidth=1.8, label=f"{nm} ({auc(fpr, tpr):.2f})")
+        ax_roc.plot([0, 1], [0, 1], linestyle="--", color="#475569", linewidth=1)
+        style_dark_ax(ax_roc, "ROC Curve", "False Positive Rate", "True Positive Rate")
+        ax_roc.legend(facecolor="#0f172a", labelcolor="#f8fafc", fontsize=8)
+        plt.tight_layout(); st.pyplot(fig_roc); plt.close(fig_roc)
+
+    with col_p3:
+        fig_cal, ax_cal = plt.subplots(figsize=(4.4, 3.4))
+        fig_cal.patch.set_facecolor("#0f172a")
+        prob_true, prob_pred = calibration_curve(y_ev, p_active, n_bins=8, strategy="quantile")
+        brier = brier_score_loss(y_ev, p_active)
+        ax_cal.plot([0, 1], [0, 1], linestyle="--", color="#94a3b8", linewidth=1.2, label="Perfect")
+        ax_cal.plot(prob_pred, prob_true, marker="o", color="#10b981", linewidth=1.8, label=f"Brier={brier:.3f}")
+        style_dark_ax(ax_cal, "Reliability / Calibration", "Mean Predicted Risk", "Observed Rate")
+        ax_cal.legend(facecolor="#0f172a", labelcolor="#f8fafc", fontsize=8)
+        plt.tight_layout(); st.pyplot(fig_cal); plt.close(fig_cal)
+
+    col_b1, col_b2 = st.columns([1.0, 1.8])
+    with col_b1:
+        preds_ev = (p_active >= threshold).astype(int)
+        cm = confusion_matrix(y_ev, preds_ev)
+        fig_cm, ax_cm = plt.subplots(figsize=(4.2, 3.2))
+        fig_cm.patch.set_facecolor("#0f172a")
+        ax_cm.imshow(cm, cmap="Blues")
+        style_dark_ax(ax_cm, f"Confusion Matrix (t={threshold:.2f})", "Predicted", "Actual")
+        ax_cm.grid(False)
+        ax_cm.set_xticks([0, 1]); ax_cm.set_xticklabels(["Healthy", "At-Risk"])
+        ax_cm.set_yticks([0, 1]); ax_cm.set_yticklabels(["Healthy", "At-Risk"])
+        for i in range(2):
+            for j in range(2):
+                ax_cm.text(j, i, str(cm[i, j]), ha="center", va="center", color="#f8fafc", fontsize=13, fontweight="bold")
+        plt.tight_layout(); st.pyplot(fig_cm); plt.close(fig_cm)
+
+    with col_b2:
+        sweep_rows = []
+        for thr_v in np.arange(0.15, 0.86, 0.05):
+            ev_m = evaluate_predictions(eval_comb, p_active, active_model_name, "Combined", threshold=float(thr_v))
+            sweep_rows.append({"Threshold": round(float(thr_v), 2), "Event Recall": ev_m["event_recall"], "False Alarms/Day": ev_m["false_alarms_per_day"]})
+        sw_df = pd.DataFrame(sweep_rows)
+        fig_sw, ax_sw1 = plt.subplots(figsize=(7.2, 3.2))
+        fig_sw.patch.set_facecolor("#0f172a")
+        style_dark_ax(ax_sw1, f"Threshold Sweep — Recall vs. False Alarms/Day ({active_model_name})", "Threshold", "Event Recall")
+        ax_sw1.plot(sw_df["Threshold"], sw_df["Event Recall"], marker="o", color="#10b981", linewidth=1.8)
+        ax_sw1.set_ylim(-0.05, 1.1)
+        ax_sw2 = ax_sw1.twinx()
+        ax_sw2.plot(sw_df["Threshold"], sw_df["False Alarms/Day"], marker="s", color="#f97316", linewidth=1.8)
+        ax_sw2.set_ylabel("False Alarms / Day", color="#f97316", fontsize=9.5)
+        ax_sw2.tick_params(colors="#f97316", labelsize=8.5)
+        ax_sw1.axvline(threshold, color="#f8fafc", linestyle=":", linewidth=1.2)
+        plt.tight_layout(); st.pyplot(fig_sw); plt.close(fig_sw)
+
+    st.subheader("Global Feature Impact (Standardized Hazard Coefficients)")
+    fig_imp, ax_imp = plt.subplots(figsize=(10.5, 3.6))
+    fig_imp.patch.set_facecolor("#0f172a")
+    ax_imp.barh(feat_impact.index, feat_impact.values, color=["#ef4444" if v > 0 else "#38bdf8" for v in feat_impact.values])
+    ax_imp.axvline(0, color="#94a3b8", linewidth=1)
+    style_dark_ax(ax_imp, "Which Signals Drive Fault Risk? (Red = Increases Risk, Blue = Lowers Risk)", xlabel="Standardized Log-Odds Coefficient")
+    plt.tight_layout(); st.pyplot(fig_imp); plt.close(fig_imp)
+
+    st.subheader("Error Analysis — 3 Concrete Examples (SRS Section 12)")
+    ea_df = eval_comb.copy()
+    ea_df["pred"] = preds_ev
+    fps = ea_df[(ea_df["target_at_risk"] == 0) & (ea_df["pred"] == 1)].head(2)
+    fns = ea_df[(ea_df["target_at_risk"] == 1) & (ea_df["pred"] == 0)].head(1)
+    errs = pd.concat([fps, fns], ignore_index=True)
+    if len(errs) > 0:
+        errs["Error Type"] = errs.apply(lambda r: "False Positive" if r["target_at_risk"] == 0 else "False Negative", axis=1)
+        st.dataframe(errs[["Error Type", "machine_id", "timestamp", "hours_since_maintenance", "vib_clean", "temp_clean", "risk_score"]], use_container_width=True, hide_index=True)
+    else:
+        st.info("No false positives or false negatives at this threshold.")
+
+with tabs[5]:
+    st.subheader("Optimal Technician Capacity Finder (FR-04 / AT-03)")
+    st.success(
+        f"**Optimal Budget:** **{best_row['Daily Budget (h)']:.0f} h/day** minimizes total cost at "
+        f"**{fmt_money(float(best_row['_total_usd']), cur_sym, cur_rate)}** "
+        f"(catching {int(best_row['Caught'])}/{sched.total_fault_events} faults, "
+        f"{int(best_row['Missed'])} missed, {int(best_row['Unnecessary'])} unnecessary checks)."
+    )
+    st.dataframe(tradeoff_df.drop(columns=["_total_usd"]), use_container_width=True, hide_index=True)
+    sc1, sc2 = st.columns(2)
+    with sc1:
+        fig_c, ax_c = plt.subplots(figsize=(5.6, 3.2))
+        fig_c.patch.set_facecolor("#0f172a")
+        m_col, i_col = f"Missed Cost ({cur_sym})", f"Inspection Cost ({cur_sym})"
+        ax_c.bar(tradeoff_df["Daily Budget (h)"].astype(str), tradeoff_df[m_col], color="#ef4444", label="Missed Fault Cost")
+        ax_c.bar(tradeoff_df["Daily Budget (h)"].astype(str), tradeoff_df[i_col], bottom=tradeoff_df[m_col], color="#38bdf8", label="Inspection Cost")
+        style_dark_ax(ax_c, f"Stacked Total Cost Breakdown ({cur_sym})", "Daily Budget (h)", f"Cost ({cur_sym})")
+        ax_c.legend(facecolor="#0f172a", labelcolor="#f8fafc", fontsize=8.5)
+        plt.tight_layout(); st.pyplot(fig_c); plt.close(fig_c)
+    with sc2:
+        st.caption("Missed Events vs. Unnecessary Inspections")
+        st.line_chart(tradeoff_df.set_index("Daily Budget (h)")[["Missed", "Unnecessary"]])
+
+    st.subheader(f"Inspection Dispatch Agenda (Budget = {budget:.0f} h/day)")
+    if len(sched.schedule_df) > 0:
+        st.dataframe(sched.schedule_df.head(40), use_container_width=True, hide_index=True)
+        st.download_button("⬇️ Download Inspection Schedule CSV", sched.schedule_df.to_csv(index=False).encode("utf-8"), file_name="ml10_schedule.csv", mime="text/csv")
+    else:
+        st.info("No inspections scheduled under current settings.")
+
+with tabs[6]:
+    st.subheader("Human Override & Audit Console (NFR-03)")
+    with st.form("override_form"):
+        c1, c2, c3 = st.columns(3)
+        o_machine = c1.selectbox("Machine ID", machines_list)
+        o_action = c2.selectbox("Override Action", ["FORCE_INSPECT", "DISMISS_ALERT", "DEFER"])
+        o_operator = c3.text_input("Operator Name", value="maintenance_lead")
+        o_reason = st.text_input("Reason / Justification", placeholder="e.g., Bearing noise confirmed during walk-through")
+        submitted = st.form_submit_button("Record Override")
+    if submitted:
+        if not o_reason.strip():
+            st.error("Please provide a reason before recording an override.")
+        else:
+            record_override(o_machine, o_action, o_operator, active_model_name, o_reason)
+            st.success(f"Logged `{o_action}` for `{o_machine}`.")
+    if st.session_state.audit_log:
+        st.dataframe(pd.DataFrame(st.session_state.audit_log), use_container_width=True, hide_index=True)
+        jsonl_bytes = "\n".join(json.dumps(r) for r in st.session_state.audit_log).encode("utf-8")
+        st.download_button("⬇️ Download Audit Log (JSONL)", jsonl_bytes, file_name="audit_log.jsonl", mime="application/json")
+    else:
+        st.info("No human overrides recorded yet in this session.")
+
+with tabs[7]:
+    st.subheader("System Pipeline Architecture")
+    a1, a2, a3, a4, a5 = st.columns(5)
+    a1.markdown('<div class="pipe-step"><b>1. Telemetry</b><br>8 machines, gaps &amp; resets</div>', unsafe_allow_html=True)
+    a2.markdown('<div class="pipe-step"><b>2. Leakage Guard</b><br>No post-fault rows<br>(NFR-01)</div>', unsafe_allow_html=True)
+    a3.markdown('<div class="pipe-step"><b>3. Reset Features</b><br>Causal ffill &amp; rolling<br>(AT-01)</div>', unsafe_allow_html=True)
+    a4.markdown('<div class="pipe-step"><b>4. 3 Models</b><br>Baseline, GBT &amp; Hazard<br>(FR-02)</div>', unsafe_allow_html=True)
+    a5.markdown('<div class="pipe-step"><b>5. Decisions</b><br>Alerts, schedule &amp; audit<br>(FR-04/05)</div>', unsafe_allow_html=True)
+
+    st.write("")
+    st.subheader("Live Programmatic Acceptance Checks")
+    live_checks = run_live_acceptance_checks(feat_df, eval_comb, new_df, known_with_history, t_means, t_stds, insp_duration, threshold)
+    vc1, vc2 = st.columns(2)
+    for idx, (label, passed, detail) in enumerate(live_checks):
+        icon = "✅ PASS" if passed else "❌ FAIL"
+        cls = "check-card" if passed else "check-card check-fail"
+        (vc1 if idx % 2 == 0 else vc2).markdown(f'<div class="{cls}"><b>{icon} — {label}:</b> {detail}</div>', unsafe_allow_html=True)
+
+    st.subheader("1-Click Executive Summary Report")
+    holdout_best = results_df[results_df["split"] == f"Machine-Held-Out ({HOLDOUT_MACHINE})"].sort_values("pr_auc", ascending=False).iloc[0]
+    summary_md = f"""# ML-10 Workshop Machine Failure Forecaster — Executive Summary
+
+**App Version:** {APP_VERSION} | **Generated:** {datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
+**Preset:** {preset_name} | **Active Model:** {active_model_name} | **Currency:** {currency_choice}
+**Policy:** Horizon = {horizon}h | Budget = {budget}h/day | Duration = {insp_duration}h | Threshold = {threshold:.2f}
+
+## Key Findings
+- **Pre-fault rows modeled:** {eda['pre_fault_rows']:,} ({eda['post_fault_excluded']} post-fault rows excluded per NFR-01)
+- **Best held-out model ({HOLDOUT_MACHINE}):** {holdout_best['model']} (PR-AUC: {holdout_best['pr_auc']}, ROC-AUC: {holdout_best['roc_auc']}, Brier: {holdout_best['brier']}, Event Recall: {holdout_best['event_recall']}, False Alarms/Day: {holdout_best['false_alarms_per_day']})
+- **Current schedule outcome:** {sched.events_caught}/{sched.total_fault_events} faults caught, {sched.events_missed} missed, {sched.unnecessary_inspections} unnecessary checks, Total Cost: {fmt_money(sched.total_cost, cur_sym, cur_rate)}
+- **Optimal daily budget:** {best_row['Daily Budget (h)']:.0f} h/day (min cost: {fmt_money(float(best_row['_total_usd']), cur_sym, cur_rate)})
+
+## Safety & Applicability Disclaimer (NFR-02 / AT-02)
+Advisory only: recommends human inspection, does NOT guarantee prevention of physical failures or authorize automatic shutdown. New machines with zero failure history (e.g., {NEW_MACHINE}) report limited applicability and low epistemic confidence.
+"""
+    st.download_button("⬇️ Download Executive Summary (Markdown)", summary_md.encode("utf-8"), file_name="ml10_executive_summary.md", mime="text/markdown")
+
+    with st.expander("🎓 Viva Q&A Cheat Sheet (Quick Mentor Answers)", expanded=False):
+        st.markdown(
+            f"""
+            <div class="qa-card"><b>Q1: How do you prevent target/feature leakage (NFR-01)?</b><br>
+            All post-fault rows (<code>timestamp &gt;= fault_date</code>) are excluded before rolling stats, and imputation uses causal forward-fill only inside each maintenance run.</div>
+            <div class="qa-card"><b>Q2: Why PR-AUC instead of plain Accuracy?</b><br>
+            Only <b>{eda['at_risk_pct']}%</b> of rows are at-risk (severe imbalance). A dummy model gets ~95% accuracy by predicting healthy; PR-AUC, event-level recall &amp; false alarms/day measure real operational value.</div>
+            <div class="qa-card"><b>Q3: What happens after maintenance resets vibration (AT-01)?</b><br>
+            <code>run_id</code> increments at <code>maintenance_event == 1</code>, zeroing <code>hours_since_maintenance</code> and resetting all rolling windows so pre-maintenance spikes never bleed across.</div>
+            <div class="qa-card"><b>Q4: How do you handle a brand-new machine (AT-02)?</b><br>
+            <code>{NEW_MACHINE}</code> has zero failure history, so <code>assess_applicability</code> explicitly outputs <code>LIMITED_APPLICABILITY</code> and <code>LOW_EPISTEMIC_CONFIDENCE</code> instead of claiming certainty.</div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    st.subheader("Requirements Traceability Matrix")
+    req_df = pd.DataFrame([
+        {"ID": "FR-01", "Description": "Event horizon, maintenance resets & at-risk labels", "Module": "src/features.py"},
+        {"ID": "FR-02", "Description": "Usage-age baseline, Calibrated GBT & Hazard model", "Module": "src/models.py"},
+        {"ID": "FR-03", "Description": "Time-ordered & held-out M-07 evaluation + false alarms/day", "Module": "src/evaluate.py"},
+        {"ID": "FR-04", "Description": "Inspection scheduling under technician hours", "Module": "src/scheduler.py"},
+        {"ID": "FR-05", "Description": "Actionable alerts with lead time, confidence & factors", "Module": "Alerts tab"},
+        {"ID": "NFR-01", "Description": "Exclude post-fault rows from pre-fault features", "Module": "src/features.py"},
+        {"ID": "NFR-02", "Description": "Advisory only — no guaranteed prevention claims", "Module": "Safety banner"},
+        {"ID": "NFR-03", "Description": "Offline replay upload & human override audit log", "Module": "Audit tab / cli.py"},
+        {"ID": "AT-01", "Description": "Maintenance resets vibration rolling boundary", "Module": "tests/test_acceptance.py"},
+        {"ID": "AT-02", "Description": "New machine M-08 states applicability limits", "Module": "tests/test_acceptance.py"},
+        {"ID": "AT-03", "Description": "Reduced technician capacity trade-off recalculation", "Module": "tests/test_acceptance.py"},
+    ])
+    st.dataframe(req_df, use_container_width=True, hide_index=True)
+
+st.markdown(f'<div class="footer-note">ML-10 Workshop Machine Failure Forecaster v{APP_VERSION} • Predictive Maintenance + Uncertainty • Advisory Decision Support Only (NFR-02)</div>', unsafe_allow_html=True)
