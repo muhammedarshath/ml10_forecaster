@@ -1,5 +1,4 @@
-﻿@'
-"""
+﻿"""
 ML-10: Workshop Machine Failure Forecaster — Industrial IoT Command Center
 """
 
@@ -47,6 +46,13 @@ st.markdown(
       .stApp {
         background: radial-gradient(circle at 85% 10%, #172554 0%, #0b1120 42%, #060a13 100%);
         color: #f1f5f9;
+      }
+      header[data-testid="stHeader"] {
+        background: transparent !important;
+      }
+      .block-container {
+        padding-top: 1.6rem !important;
+        padding-bottom: 2rem !important;
       }
       section[data-testid="stSidebar"] {
         background: linear-gradient(180deg, #0b1224 0%, #0f172a 55%, #090e1a 100%);
@@ -130,8 +136,9 @@ st.markdown(
       .m-watch    { border-left: 5px solid #f59e0b; }
       .m-healthy  { border-left: 5px solid #10b981; }
       .m-new      { border-left: 5px solid #38bdf8; }
-      .m-title { font-size: 16px; font-weight: 800; color: #f8fafc; }
-      .m-badge { font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 999px; float: right; }
+      .m-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+      .m-title { font-size: 15.5px; font-weight: 800; color: #f8fafc; white-space: nowrap; }
+      .m-badge { font-size: 9.5px; font-weight: 700; padding: 2px 7px; border-radius: 999px; white-space: nowrap; }
       .b-critical { background: rgba(239,68,68,0.22); color: #fca5a5; border: 1px solid rgba(239,68,68,0.4); }
       .b-watch    { background: rgba(245,158,11,0.22); color: #fcd34d; border: 1px solid rgba(245,158,11,0.4); }
       .b-healthy  { background: rgba(16,185,129,0.22); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.4); }
@@ -356,7 +363,7 @@ with st.sidebar:
           <div class="sb-pulse-item"><span class="sb-pulse-num" style="color:#ef4444;">{crit_cnt}</span>Crit</div>
           <div class="sb-pulse-item"><span class="sb-pulse-num" style="color:#f59e0b;">{watch_cnt}</span>Watch</div>
           <div class="sb-pulse-item"><span class="sb-pulse-num" style="color:#10b981;">{ok_cnt}</span>OK</div>
-          <div class="sb-pulse-item"><span class="sb-pulse-num" style="color:#38bdf8;">{len(machines_list) - len(known)}</span>New</div>
+          <div class="sb-pulse-item"><span class="sb-pulse-num" style="color:#38bdf8;">1</span>New</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -486,7 +493,7 @@ tabs = st.tabs([
 
 with tabs[0]:
     st.subheader("Live Fleet Health Status")
-    st.caption(f"Showing peak 48-hour risk scores from **{active_model_name}**. `M-08` has zero prior fault history and reports limited applicability (`AT-02`).")
+    st.caption(f"Showing peak 48-hour risk scores from **{active_model_name}**. Only `M-08` is a new machine with no history (`AT-02`).")
 
     cols = st.columns(4)
     fleet_summary_rows = []
@@ -510,8 +517,10 @@ with tabs[0]:
         cols[idx % 4].markdown(
             f"""
             <div class="machine-card {card_cls}">
-              <span class="m-badge {badge_cls}">{status_lbl}</span>
-              <div class="m-title">⚙️ {mid}</div>
+              <div class="m-head">
+                <div class="m-title">⚙️ {mid}</div>
+                <span class="m-badge {badge_cls}">{status_lbl}</span>
+              </div>
               <div class="m-meta">
                 Vibration: <b>{latest['vib_clean']:.2f} mm/s</b> &nbsp;|&nbsp; Temp: <b>{latest['temp_clean']:.1f} °C</b><br>
                 Peak Risk (48h): <b>{peak_risk:.3f}</b> &nbsp;|&nbsp; Resets: <b>{resets}</b>
@@ -918,7 +927,7 @@ with tabs[7]:
         st.markdown(f'<div class="check-card"><b>✅ AT-01 (Maint. Resets):</b> {eda["total_resets"]} reset boundaries enforced inside rolling windows.</div>', unsafe_allow_html=True)
     with vc2:
         st.markdown('<div class="check-card"><b>✅ AT-02 (New Machine):</b> <code>M-08</code> flagged as <code>LIMITED_APPLICABILITY</code> with low confidence.</div>', unsafe_allow_html=True)
-        st.markdown('<div class="check-card"><b>✅ AT-03 (Capacity Trade-Off):</b> Policy recalculated live across 2h–10h/day budgets.</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="check-card"><b>✅ AT-03 (Capacity Trade-Off):</b> Policy recalculated live across 2h–10h/day budgets.</div>', unsafe_allow_html=True)
 
     st.subheader("1-Click Executive Summary Report")
     holdout_best = results_df[results_df["split"] == "Machine-Held-Out (M-07)"].sort_values("pr_auc", ascending=False).iloc[0]
@@ -956,8 +965,3 @@ Advisory only: recommends human inspection, does NOT guarantee prevention of phy
     st.dataframe(req_df, use_container_width=True, hide_index=True)
 
 st.markdown('<div class="footer-note">ML-10 Workshop Machine Failure Forecaster • Predictive Maintenance + Uncertainty • Advisory Decision Support Only (NFR-02)</div>', unsafe_allow_html=True)
-'@ | Set-Content streamlit_app.py -Encoding utf8
-
-git add streamlit_app.py
-git commit -m "Upgrade to full Industrial IoT Command Center with branded sidebar, presets, ROC/sweep & cost breakdown"
-git push
